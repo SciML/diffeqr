@@ -1,3 +1,6 @@
+# A stable release gets the checked source tarball as an asset after a reviewer approves the
+# `cran-submission` environment. Submission is manual: match the asset's SHA-256 against the
+# build-check run summary, then upload it at https://cran.r-project.org/submit.html
 name: Prepare CRAN submission
 
 on:
@@ -11,8 +14,11 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    env:
+      JULIA_PROJECT: ${{ github.workspace }}/.github/ci-julia
     outputs:
       tarball: ${{ steps.metadata.outputs.tarball }}
+      sha256: ${{ steps.build.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,12 +56,11 @@ jobs:
 
       - uses: r-lib/actions/setup-tinytex@v2
 
-      - name: Install qpdf
+      - name: Install system dependencies
         run: |
-          if ! command -v qpdf; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends qpdf
-          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libuv1-dev libunwind8 locales qpdf
+          sudo locale-gen en_US.UTF-8
 
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
@@ -64,24 +69,45 @@ jobs:
             any::yaml
           needs: check
 
+      - uses: julia-actions/setup-julia@v3
+        id: julia
+        with:
+          version: '1.10'
+
+      - name: Instantiate Julia test dependencies
+        run: julia --startup-file=no -e 'using Pkg; Pkg.instantiate(); Pkg.status()'
+
       - name: Test release workflow
         run: Rscript --vanilla .github/cran-release-test.R
 
       - name: Build source tarball
+        id: build
         env:
           TARBALL: ${{ steps.metadata.outputs.tarball }}
         run: |
           R CMD build .
-          test -f "$TARBALL"
+          sha256=$(sha256sum "$TARBALL")
+          echo "sha256=${sha256%% *}" >> "$GITHUB_OUTPUT"
 
       - name: R CMD check --as-cran
         env:
           TARBALL: ${{ steps.metadata.outputs.tarball }}
           _R_CHECK_CRAN_INCOMING_REMOTE_: 'true'
+          JULIA_HOME: ${{ steps.julia.outputs.julia-bindir }}
+          NOT_CRAN: 'true'
         run: |
           rcmdcheck::rcmdcheck(Sys.getenv("TARBALL"), args = "--as-cran",
                                error_on = "warning", check_dir = "check")
+          writeLines(readLines(Sys.glob("check/*.Rcheck/tests/testthat.Rout")))
         shell: Rscript {0}
+
+      - name: Verify checked tarball
+        env:
+          TARBALL: ${{ steps.metadata.outputs.tarball }}
+          SHA256: ${{ steps.build.outputs.sha256 }}
+        run: |
+          echo "$SHA256  $TARBALL" | sha256sum --check --strict
+          echo "SHA-256 of $TARBALL: $SHA256" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload checked tarball
         uses: actions/upload-artifact@v4
@@ -102,9 +128,23 @@ jobs:
     if: github.event_name == 'release'
     needs: build-check
     runs-on: ubuntu-24.04
+    environment: cran-submission
     permissions:
+      actions: read
       contents: write
     steps:
+      # GitHub creates a missing environment without any protection rule
+      - name: Require an environment reviewer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          reviewers=$(gh api "repos/$GITHUB_REPOSITORY/environments/cran-submission" \
+            --jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[]] | length')
+          if [ "$reviewers" -eq 0 ]; then
+            echo "::error::Add required reviewers to the cran-submission environment"
+            exit 1
+          fi
+
       - uses: actions/download-artifact@v4
         with:
           name: cran-source
@@ -114,4 +154,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           TARBALL: ${{ needs.build-check.outputs.tarball }}
-        run: gh release upload --repo "$GITHUB_REPOSITORY" -- "$RELEASE_TAG" "$TARBALL"
+          SHA256: ${{ needs.build-check.outputs.sha256 }}
+        run: |
+          echo "$SHA256  $TARBALL" | sha256sum --check --strict
+          gh release upload --repo "$GITHUB_REPOSITORY" -- "$RELEASE_TAG" "$TARBALL"
