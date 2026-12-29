@@ -1,4 +1,4 @@
-## Unreleased
+## Release v2.2.0
 
 Support DifferentialEquations.jl v8, which no longer bundles the SDE and DDE solvers or exposes
 `DiffEqBase`. `diffeq_setup()` now also loads StochasticDiffEq.jl and DelayDiffEq.jl in that case.
