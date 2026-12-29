@@ -42,7 +42,7 @@ fastprob <- diffeqr::jitoptimize_ode(de,prob)
 ```
 
 Now we use the `EnsembleProblem` as defined on the
-[ensemble parallelism page of the documentation](https://diffeq.sciml.ai/stable/features/ensemble/):
+[ensemble parallelism page of the documentation](https://docs.sciml.ai/DiffEqDocs/stable/features/ensemble/):
 Let's build an ensemble by utilizing uniform random numbers to randomize the
 initial conditions and parameters:
 
